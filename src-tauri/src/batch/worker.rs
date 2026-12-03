@@ -5,8 +5,9 @@ use crate::database::Database;
 use crate::models::{BatchTask, BatchTaskItem, LibraryTrackUpdate};
 use rayon::prelude::*;
 use serde_json::Value;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 pub(super) async fn run_task(
@@ -69,13 +70,13 @@ async fn run_task_inner(
         pool.install(|| {
             items.par_iter().for_each(|item| {
                 process_item(
-                    &app_for_worker,
-                    &database_for_worker,
-                    &task_for_worker,
-                    item,
-                    &artist_separator,
-                    &active_for_worker,
-                    processor.as_ref(),
+                    app_for_worker.clone(),
+                    database_for_worker.clone(),
+                    task_for_worker.clone(),
+                    item.clone(),
+                    artist_separator.clone(),
+                    active_for_worker.clone(),
+                    processor.clone(),
                 );
             });
         });
@@ -83,22 +84,30 @@ async fn run_task_inner(
     .await
     .map_err(|error| error.to_string())?;
 
-    let terminal = if active.is_cancelled() {
+    let abort_reason = active.abort_reason();
+    // An automatic abort is a failure, not something the user asked for.
+    let terminal = if abort_reason.is_some() {
+        "failed"
+    } else if active.is_cancelled() {
         "cancelled"
     } else {
         "succeeded"
     };
     if active.is_cancelled() {
+        let reason = abort_reason
+            .clone()
+            .unwrap_or_else(|| "Batch task cancelled".to_string());
         database
-            .cancel_pending_batch_items(&task_id, "Batch task cancelled")
+            .cancel_pending_batch_items(&task_id, &reason)
             .await?;
     }
+    let error_message = match (&abort_reason, terminal) {
+        (Some(reason), _) => Some(reason.clone()),
+        (None, "cancelled") => Some("Batch task cancelled".to_string()),
+        _ => None,
+    };
     let task = database
-        .finish_batch_task(
-            &task_id,
-            terminal,
-            (terminal == "cancelled").then(|| "Batch task cancelled".to_string()),
-        )
+        .finish_batch_task(&task_id, terminal, error_message)
         .await?;
     crate::logging::event(
         if task.failure_count > 0 {
@@ -116,13 +125,13 @@ async fn run_task_inner(
 }
 
 fn process_item(
-    app: &AppHandle,
-    database: &Database,
-    task: &BatchTask,
-    item: &BatchTaskItem,
-    artist_separator: &str,
-    active: &ActiveBatchTask,
-    processor: &dyn super::processor::BatchProcessor,
+    app: AppHandle,
+    database: Database,
+    task: BatchTask,
+    item: BatchTaskItem,
+    artist_separator: String,
+    active: Arc<ActiveBatchTask>,
+    processor: Arc<dyn super::processor::BatchProcessor>,
 ) {
     let cancellation = active.item_cancellation(&item.item_id);
     if active.is_cancelled() {
@@ -130,10 +139,10 @@ fn process_item(
     }
     if cancellation.load(Ordering::Relaxed) {
         update_item(
-            app,
-            database,
-            task,
-            item,
+            &app,
+            &database,
+            &task,
+            &item,
             "cancelled",
             0.0,
             None,
@@ -141,12 +150,127 @@ fn process_item(
         );
         return;
     }
-    update_item(app, database, task, item, "running", 0.0, None, None);
+    update_item(&app, &database, &task, &item, "running", 0.0, None, None);
+
+    // Native tag/codec calls cannot be interrupted from the outside. Run each item on
+    // its own thread so a blocked file is reported as failed while the pool moves on.
+    let abandoned = Arc::new(AtomicBool::new(false));
+    let live_workers = active.live_workers();
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel::<()>();
+    let worker_app = app.clone();
+    let worker_database = database.clone();
+    let worker_task = task.clone();
+    let worker_item = item.clone();
+    let worker_cancellation = cancellation.clone();
+    let worker_abandoned = abandoned.clone();
+    let worker_counter = live_workers.clone();
+    worker_counter.fetch_add(1, Ordering::Relaxed);
+    let spawn_result = std::thread::Builder::new()
+        .name(format!("lyrico-batch-{}", item.item_id))
+        .spawn(move || {
+            run_item(
+                &worker_app,
+                &worker_database,
+                &worker_task,
+                &worker_item,
+                &artist_separator,
+                worker_cancellation.as_ref(),
+                worker_abandoned.as_ref(),
+                processor.as_ref(),
+            );
+            // A timed-out thread is only released here, when the native call finally returns.
+            worker_counter.fetch_sub(1, Ordering::Relaxed);
+            let _ = finished_tx.send(());
+        });
+
+    if let Err(error) = spawn_result {
+        live_workers.fetch_sub(1, Ordering::Relaxed);
+        update_item(
+            &app,
+            &database,
+            &task,
+            &item,
+            "failed",
+            0.0,
+            None,
+            Some(format!("Could not start the item worker: {error}")),
+        );
+        return;
+    }
+
+    match finished_rx.recv_timeout(ITEM_PROCESS_TIMEOUT) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            // Tell the late worker to drop its result so it cannot overwrite this status.
+            abandoned.store(true, Ordering::Relaxed);
+            cancellation.store(true, Ordering::Relaxed);
+            let live = live_workers.load(Ordering::Relaxed);
+            crate::logging::event(
+                log::Level::Warn,
+                "batch",
+                "item.timeout",
+                serde_json::json!({"taskId":task.task_id,"itemId":item.item_id,"songPath":item.song_path,"timeoutSeconds":ITEM_PROCESS_TIMEOUT.as_secs(),"liveWorkers":live}),
+            );
+            update_item(
+                &app,
+                &database,
+                &task,
+                &item,
+                "failed",
+                1.0,
+                None,
+                Some(format!(
+                    "No result after {} seconds; the file may be locked, offline, or unreadable",
+                    ITEM_PROCESS_TIMEOUT.as_secs()
+                )),
+            );
+            // Every stuck thread keeps its native handle and stack until the call returns.
+            // Past this point the batch stops instead of piling up more of them.
+            if live >= MAX_LIVE_WORKERS && !active.is_cancelled() {
+                crate::logging::event(
+                    log::Level::Error,
+                    "batch",
+                    "task.aborted_stuck_workers",
+                    serde_json::json!({"taskId":task.task_id,"liveWorkers":live,"limit":MAX_LIVE_WORKERS}),
+                );
+                active.abort(format!(
+                    "Stopped because {live} files were still unfinished after a timeout; the remaining files were left untouched"
+                ));
+            }
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            update_item(
+                &app,
+                &database,
+                &task,
+                &item,
+                "failed",
+                1.0,
+                None,
+                Some("The item worker stopped unexpectedly".to_string()),
+            );
+        }
+    }
+}
+
+fn run_item(
+    app: &AppHandle,
+    database: &Database,
+    task: &BatchTask,
+    item: &BatchTaskItem,
+    artist_separator: &str,
+    cancellation: &AtomicBool,
+    abandoned: &AtomicBool,
+    processor: &dyn super::processor::BatchProcessor,
+) {
     let app_for_progress = app.clone();
     let database_for_progress = database.clone();
     let task_id = task.task_id.clone();
     let item_id = item.item_id.clone();
     let mut on_progress = move |progress: f64| {
+        if abandoned.load(Ordering::Relaxed) {
+            return;
+        }
         if let Ok(snapshot) = tauri::async_runtime::block_on(
             database_for_progress
                 .update_batch_task_item_result(&task_id, &item_id, "running", progress, None, None),
@@ -161,10 +285,13 @@ fn process_item(
             task,
             item,
             artist_separator,
-            cancelled: cancellation.as_ref(),
+            cancelled: cancellation,
         },
         &mut on_progress,
     );
+    if abandoned.load(Ordering::Relaxed) {
+        return;
+    }
     match result {
         Ok(outcome) => {
             let database_result = outcome.updated_track.as_ref().map(|track| {
@@ -334,6 +461,11 @@ fn update_item(
         );
     }
 }
+
+const ITEM_PROCESS_TIMEOUT: Duration = Duration::from_secs(120);
+// A timed-out item thread keeps its native handle until the call returns. The pool runs at
+// most 5 items at a time, so this ceiling is reached only when several threads are stuck.
+const MAX_LIVE_WORKERS: usize = 12;
 
 fn parse_concurrency(config_json: Option<&str>) -> usize {
     config_json

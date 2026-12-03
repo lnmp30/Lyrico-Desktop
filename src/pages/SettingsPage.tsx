@@ -10,7 +10,7 @@ import { SortableList } from "../components/SortableList";
 import appIcon from "../assets/app-icon.png";
 import { ArtistSplitSettings } from "../components/ArtistSplitSettings";
 import { PageHeader } from "../components/PageHeader";
-import { loadLibraryCustomTagKeys, exportConfig, importConfig, openLogsDirectory, pickPaths, pickSavePath, type ThemeMode } from "../backend/audioApi";
+import { cleanupMissingTracks, loadLibraryCustomTagKeys, exportConfig, importConfig, openLogsDirectory, pickPaths, pickSavePath, type ThemeMode } from "../backend/audioApi";
 import { normalizeCleanupKeywords, normalizeLyricLineOrder } from "../domain/lyricsSettings";
 import { customTagKeyOf, normalizeCustomTagKey, withAddedCustomTag, withRemovedCustomTag, normalizeEditFieldOrder, EDIT_FIELD_LABEL_KEYS, REPLAY_GAIN_BLOCK_KEY, toEditFieldBlocks, withEditFieldBlockMembers } from "../domain/editFieldSettings";
 import { CONTRIBUTORS } from "../data/contributors";
@@ -37,6 +37,7 @@ export function SettingsPage({
   onChangeArtistSplitConfig,
   onChangeSettings,
   onReloadConfig,
+  onTracksRemoved,
 }: {
   languagePreference: LanguagePreference;
   artistSplitConfig: ArtistSplitConfig;
@@ -45,9 +46,37 @@ export function SettingsPage({
   onChangeArtistSplitConfig: (config: ArtistSplitConfig) => void;
   onChangeSettings: (settings: DesktopSettings) => void;
   onReloadConfig: () => void;
+  onTracksRemoved: (paths: string[]) => void;
 }) {
   const { t } = useTranslation();
   const update = <K extends keyof DesktopSettings>(key: K, value: DesktopSettings[K]) => onChangeSettings({ ...settings, [key]: value });
+  const { message, modal } = AntApp.useApp();
+  const [cleanupRunning, setCleanupRunning] = useState(false);
+  const runMissingTracksCleanup = () => {
+    modal.confirm({
+      centered: true,
+      title: t("settings.cleanupMissingTracks"),
+      content: t("settings.cleanupMissingTracksConfirm"),
+      onOk: async () => {
+        setCleanupRunning(true);
+        try {
+          const result = await cleanupMissingTracks();
+          onTracksRemoved(result.removedPaths);
+          message.success(t("settings.cleanupMissingTracksDone", { checked: result.checked, removed: result.removed }));
+          if (result.unreadable > 0) {
+            message.warning(t("settings.cleanupMissingTracksUnreadable", { count: result.unreadable }));
+          }
+          if (result.skippedFolders > 0) {
+            message.warning(t("settings.cleanupMissingTracksSkipped", { count: result.skippedFolders }));
+          }
+        } catch (error) {
+          message.error(String(error));
+        } finally {
+          setCleanupRunning(false);
+        }
+      },
+    });
+  };
 
   return (
     <div className="page-shell settings-view">
@@ -174,6 +203,9 @@ export function SettingsPage({
                   </SettingRow>
                   <SettingRow title={t("settings.ignoreShortAudio")} description={t("settings.ignoreShortAudioHint")}>
                     <Switch checked={settings.ignoreShortAudio} onChange={(value) => update("ignoreShortAudio", value)} />
+                  </SettingRow>
+                  <SettingRow title={t("settings.cleanupMissingTracks")} description={t("settings.cleanupMissingTracksHint")}>
+                    <Button loading={cleanupRunning} onClick={runMissingTracksCleanup}>{t("settings.cleanupMissingTracksAction")}</Button>
                   </SettingRow>
                   <SettingRow title={t("settings.lyricIndex")} description={t("settings.lyricIndexHint")}>
                     <Switch checked={settings.lyricIndexEnabled} onChange={(value) => update("lyricIndexEnabled", value)} />

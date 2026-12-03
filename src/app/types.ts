@@ -293,6 +293,14 @@ export type RenamePreview = {
   conflict: boolean;
 };
 
+export type CleanupMissingTracksResult = {
+  checked: number;
+  removed: number;
+  unreadable: number;
+  skippedFolders: number;
+  removedPaths: string[];
+};
+
 export type CustomArtistSeparator = {
   id: string;
   value: string;

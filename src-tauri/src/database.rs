@@ -871,6 +871,46 @@ impl Database {
         transaction.commit().map_err(|error| error.to_string())
     }
 
+    /// Every library track with its folder, used by the "clean up missing entries" check.
+    pub(crate) async fn list_library_track_entries(&self) -> Result<Vec<(String, String)>, String> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare("SELECT folder_path, path FROM songs ORDER BY folder_path, path")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|error| error.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())
+    }
+
+    /// Remove the given track paths and resync folder counts in one transaction.
+    pub(crate) async fn remove_library_tracks(&self, paths: &[String]) -> Result<usize, String> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        let mut removed = 0usize;
+        for chunk in paths.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let statement = format!("DELETE FROM songs WHERE path IN ({placeholders})");
+            removed += transaction
+                .execute(&statement, rusqlite::params_from_iter(chunk))
+                .map_err(|error| error.to_string())?;
+        }
+        transaction
+            .execute(
+                "UPDATE library_folders SET track_count = (SELECT COUNT(*) FROM songs WHERE songs.folder_path = library_folders.path)",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction.commit().map_err(|error| error.to_string())?;
+        Ok(removed)
+    }
+
     pub(crate) async fn delete_batch_tasks(&self, task_ids: &[String]) -> Result<(), String> {
         if task_ids.is_empty() {
             return Ok(());
@@ -994,7 +1034,8 @@ impl Database {
         let changed = connection
             .execute(
                 "UPDATE batch_task_items SET status = ?3, progress = ?4, result_json = ?5,
-                    error_message = ?6, updated_at = ?7 WHERE task_id = ?1 AND item_id = ?2",
+                    error_message = ?6, updated_at = ?7 WHERE task_id = ?1 AND item_id = ?2
+                    AND (status NOT IN ('succeeded','failed','skipped','cancelled') OR status = ?3)",
                 params![
                     task_id,
                     item_id,
@@ -1007,7 +1048,18 @@ impl Database {
             )
             .map_err(|error| error.to_string())?;
         if changed != 1 {
-            return Err("Batch task item was not found".to_string());
+            let exists: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM batch_task_items WHERE task_id = ?1 AND item_id = ?2)",
+                    params![task_id, item_id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            if !exists {
+                return Err("Batch task item was not found".to_string());
+            }
+            // A finished item keeps its first terminal status; late writes are ignored.
+            return load_batch_task(&connection, task_id);
         }
         connection.execute(
             "UPDATE batch_tasks SET

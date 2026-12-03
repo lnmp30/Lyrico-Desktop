@@ -251,6 +251,16 @@ pub(crate) struct LyricLineMatch {
     pub(crate) matched_line: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CleanupMissingTracksResult {
+    pub(crate) checked: usize,
+    pub(crate) removed: usize,
+    pub(crate) unreadable: usize,
+    pub(crate) skipped_folders: usize,
+    pub(crate) removed_paths: Vec<String>,
+}
+
 fn default_true() -> bool {
     true
 }

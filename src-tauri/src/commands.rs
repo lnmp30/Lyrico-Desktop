@@ -7,9 +7,9 @@ use crate::config as app_config;
 use crate::config::{DesktopSettings, PluginBackup};
 use crate::database::IndexedTrack;
 use crate::models::{
-    ArtistSplitConfig, AudioTrack, BatchTask, BatchTaskItem, CustomTag, LibraryFolder,
-    LyricLineMatch, ReplayGainAnalysis, ReplayGainProgress, ScanProgress, StorageInfo, TagUpdate,
-    TrackCover,
+    ArtistSplitConfig, AudioTrack, BatchTask, BatchTaskItem, CleanupMissingTracksResult, CustomTag,
+    LibraryFolder, LyricLineMatch, ReplayGainAnalysis, ReplayGainProgress, ScanProgress,
+    StorageInfo, TagUpdate, TrackCover,
 };
 use crate::path_access;
 use crate::paths::resolve_data_paths;
@@ -1424,6 +1424,75 @@ pub(crate) async fn remove_library_folder(
     let result = async {
         path_access::ensure_allowed(&app, &state, Path::new(&path)).await?;
         state.database.remove_folder(&path).await
+    }
+    .await;
+    operation.finish(&result);
+    result
+}
+
+#[tauri::command]
+pub(crate) async fn cleanup_missing_tracks(
+    state: State<'_, AppState>,
+) -> Result<CleanupMissingTracksResult, String> {
+    let operation = crate::logging::Operation::new(
+        "library",
+        "cleanup_missing_tracks",
+        serde_json::json!({}),
+        log::Level::Info,
+    );
+    let result = async {
+        let entries = state.database.list_library_track_entries().await?;
+        // A folder whose root cannot be reached (unplugged drive, offline share, denied access)
+        // is skipped as a whole: its tracks are not missing, they are just not visible right now.
+        let mut folder_available = HashMap::<String, bool>::new();
+        let mut skipped_folders = HashSet::<String>::new();
+        let mut checked = 0usize;
+        let mut unreadable = 0usize;
+        let mut missing = Vec::new();
+        for (folder, path) in entries {
+            let available = *folder_available
+                .entry(folder.clone())
+                .or_insert_with(|| Path::new(&folder).is_dir());
+            if !available {
+                skipped_folders.insert(folder);
+                continue;
+            }
+            checked += 1;
+            // Only "the file does not exist" counts as missing. Access errors keep the entry:
+            // a file we cannot read is not a file the user deleted.
+            match std::fs::metadata(&path) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(path),
+                Err(error) => {
+                    unreadable += 1;
+                    crate::logging::event(
+                        log::Level::Warn,
+                        "library",
+                        "cleanup_missing_tracks.unreadable",
+                        serde_json::json!({"path":path,"error":error.to_string()}),
+                    );
+                }
+            }
+        }
+        let removed = state.database.remove_library_tracks(&missing).await?;
+        crate::logging::event(
+            log::Level::Info,
+            "library",
+            "cleanup_missing_tracks",
+            serde_json::json!({
+                "checked": checked,
+                "removed": removed,
+                "unreadable": unreadable,
+                "skippedFolders": skipped_folders.len(),
+            }),
+        );
+        Ok(CleanupMissingTracksResult {
+            checked,
+            removed,
+            unreadable,
+            skipped_folders: skipped_folders.len(),
+            removed_paths: missing,
+        })
     }
     .await;
     operation.finish(&result);
