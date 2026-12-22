@@ -26,6 +26,7 @@ src-tauri/native/taglib/_deps/
 .playwright-cli/
 build/
 src-tauri/native/ffmpeg/runtime/
+src-tauri/.native-build/
 output/
 
 # Local agent state
