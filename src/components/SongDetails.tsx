@@ -1,6 +1,6 @@
 import { enabledPluginSources } from "../data/pluginSources";
 import { DeleteOutlined, PlusOutlined, UndoOutlined, ReloadOutlined, SaveOutlined, SearchOutlined, ShareAltOutlined } from "@ant-design/icons";
-import { Alert, Avatar, Button, Checkbox, Descriptions, Drawer, Empty, Flex, Form, Input, InputNumber, List, Modal, Rate, Segmented, Select, Space, Spin, Tabs, Typography } from "antd";
+import { Alert, Avatar, Button, Checkbox, Descriptions, Drawer, Empty, Flex, Form, Input, InputNumber, List, Modal, Rate, Segmented, Select, Space, Spin, Tabs, Tag, Typography } from "antd";
 import type { FormInstance } from "antd";
 import type { TFunction } from "i18next";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -17,6 +17,10 @@ import { RemoteArtwork } from "./RemoteArtwork";
 import { useRemoteImage } from "../hooks/useRemoteImage";
 import { useReplayGainProgress } from "../hooks/useReplayGainProgress";
 import { defaultOnlineSearchKeyword } from "../domain/search";
+import {
+  changedCustomTags, changedTagFields, resetTagForm, TAG_FIELD_LABEL_KEYS, undoCustomTag, undoTagField,
+  type CustomTagChange, type EditableTagField,
+} from "../domain/tagForm";
 import { customTagKeyOf, normalizeCustomTagKey, withAddedCustomTag, normalizeEditFieldOrder, EDIT_FIELD_LABEL_KEYS, toEditFieldBlocks } from "../domain/editFieldSettings";
 import "./SongResultReview.css";
 
@@ -131,7 +135,7 @@ export function SongDetails({
             destroyOnHidden={false}
             onChange={setActiveTab}
             items={[
-              { key: "local", label: t("details.localTags"), children: <LocalTagEditor form={form} settings={settings} originalCustomTags={originalCustomTags} onChangeSettings={onChangeSettings} replayGainProgress={replayGainProgress} onCalculateReplayGain={onCalculateReplayGain} onCancelReplayGain={onCancelReplayGain} onImportLyrics={onImportLyrics} onExportLyrics={onExportLyrics} /> },
+              { key: "local", label: t("details.localTags"), children: <LocalTagEditor form={form} track={track} settings={settings} originalCustomTags={originalCustomTags} onChangeSettings={onChangeSettings} replayGainProgress={replayGainProgress} onCalculateReplayGain={onCalculateReplayGain} onCancelReplayGain={onCancelReplayGain} onImportLyrics={onImportLyrics} onExportLyrics={onExportLyrics} /> },
               { key: "online", label: t("details.onlineMatch"), children: <OnlineMatch key={track.path} track={track} plugins={plugins} settings={settings} form={form} onApplied={() => setActiveTab("local")} /> },
               { key: "file", label: t("details.fileInfo"), children: <FileInformation track={track} /> },
             ]}

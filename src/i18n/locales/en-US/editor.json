@@ -105,6 +105,16 @@
     "addCustomTag": "Add custom tag",
     "lyrics": "Lyrics",
     "cover": "Cover",
+    "changedFields": "Changed fields",
+    "undoAll": "Undo all",
+    "customTagAdded": "Added: {{key}}",
+    "customTagRemoved": "Removed: {{key}}",
+    "customTagModified": "Modified: {{key}}",
+    "replayGainTrackGain": "Track gain",
+    "replayGainTrackPeak": "Track peak",
+    "replayGainAlbumGain": "Album gain",
+    "replayGainAlbumPeak": "Album peak",
+
     "file": "File",
     "loading": "Reading tags…"
   },

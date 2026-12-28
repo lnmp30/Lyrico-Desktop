@@ -105,6 +105,16 @@
     "addCustomTag": "添加自定义标签",
     "lyrics": "歌词",
     "cover": "封面",
+    "changedFields": "已修改的字段",
+    "undoAll": "全部撤销",
+    "customTagAdded": "新增：{{key}}",
+    "customTagRemoved": "移除：{{key}}",
+    "customTagModified": "修改：{{key}}",
+    "replayGainTrackGain": "曲目增益",
+    "replayGainTrackPeak": "曲目峰值",
+    "replayGainAlbumGain": "专辑增益",
+    "replayGainAlbumPeak": "专辑峰值",
+
     "file": "文件",
     "loading": "正在读取标签…"
   },
