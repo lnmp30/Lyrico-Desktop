@@ -24,6 +24,13 @@
     "files": "Lyrics files",
     "empty": "There are no lyrics to export",
     "removeEmpty": "Remove empty lines",
+    "resetOffset": "Reset offset",
+    "convertFormat": "Convert format",
+    "targetFormat": "Target format",
+    "sortLines": "Sort lines",
+    "removeTagLines": "Remove tag lines",
+    "tagLinesHint": "Configure tag line keywords in settings first",
+
     "plainText": "View plain text",
     "formats": {
       "plainLrc": "Plain LRC",

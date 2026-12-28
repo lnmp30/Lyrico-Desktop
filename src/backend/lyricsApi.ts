@@ -14,6 +14,7 @@ export type LyricsOptions = {
   removeEmptyLines?: boolean;
   removeTagLineKeywords?: string[];
   offsetMs?: number;
+  sortByTime?: boolean;
   conversionMode?: LyricsConversionMode;
   forceRewrite?: boolean;
   sourceFormat?: LyricFormat;

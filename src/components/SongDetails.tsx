@@ -954,21 +954,28 @@ function LocalTagEditor({ form, settings, originalCustomTags, onChangeSettings, 
   const showField = (key: string) => settings.editFieldVisibility?.[key] !== false;
   const [plainLyricsOpen, setPlainLyricsOpen] = useState(false);
   const [plainLyrics, setPlainLyrics] = useState("");
-  const [lyricsProcessingAction, setLyricsProcessingAction] = useState<number | "removeEmpty" | "plain">();
+  const [lyricsProcessingAction, setLyricsProcessingAction] = useState<number | "removeEmpty" | "plain" | "sort" | "removeTagLines" | "convertFormat">();
   const [lyricsError, setLyricsError] = useState<string>();
   const lyricsProcessRequest = useRef(0);
   const currentLyrics = Form.useWatch("lyrics", form) ?? "";
   const lyricsProcessing = lyricsProcessingAction != null;
+  const [lyricsTargetFormat, setLyricsTargetFormat] = useState<LyricFormat>("plainLrc");
+  const [lyricsBeforeOffset, setLyricsBeforeOffset] = useState<string | undefined>();
 
   useEffect(() => {
     lyricsProcessRequest.current += 1;
     setLyricsProcessingAction(undefined);
   }, [currentLyrics]);
 
-  async function transformLyrics(options: { offsetMs?: number; removeEmptyLines?: boolean }, action: number | "removeEmpty") {
+  useEffect(() => {
+    setLyricsBeforeOffset(undefined);
+  }, [track.path, track.lyrics]);
+
+  async function transformLyrics(options: { offsetMs?: number; removeEmptyLines?: boolean; targetFormat?: LyricFormat; sortByTime?: boolean; removeTagLineKeywords?: string[] }, action: number | "removeEmpty" | "sort" | "removeTagLines" | "convertFormat") {
     const request = ++lyricsProcessRequest.current;
     setLyricsProcessingAction(action);
     setLyricsError(undefined);
+    if (options.offsetMs !== undefined && lyricsBeforeOffset === undefined) setLyricsBeforeOffset(currentLyrics);
     try {
       const result = await processLyricsText(currentLyrics, options);
       if (request === lyricsProcessRequest.current) form.setFieldValue("lyrics", result.text);
@@ -977,6 +984,13 @@ function LocalTagEditor({ form, settings, originalCustomTags, onChangeSettings, 
     } finally {
       if (request === lyricsProcessRequest.current) setLyricsProcessingAction(undefined);
     }
+  }
+
+  function resetOffset() {
+    if (lyricsBeforeOffset === undefined) return;
+    setLyricsError(undefined);
+    form.setFieldValue("lyrics", lyricsBeforeOffset);
+    setLyricsBeforeOffset(undefined);
   }
 
   async function openPlainLyrics() {
@@ -1013,7 +1027,18 @@ function LocalTagEditor({ form, settings, originalCustomTags, onChangeSettings, 
               ))}
             </Space.Compact>
             <Text type="secondary">ms</Text>
+            <Button size="small" disabled={lyricsBeforeOffset === undefined || lyricsProcessing} onClick={resetOffset}>{t("lyrics.resetOffset")}</Button>
           </Space>
+          <Space.Compact>
+            <Select size="small" value={lyricsTargetFormat} onChange={(format) => setLyricsTargetFormat(format)} aria-label={t("lyrics.targetFormat")} options={LYRIC_FORMATS.map((format) => ({ label: t(`lyrics.formats.${format}`), value: format }))} />
+            <Button size="small" loading={lyricsProcessingAction === "convertFormat"} disabled={!currentLyrics.trim() || lyricsProcessing} onClick={() => void transformLyrics({ targetFormat: lyricsTargetFormat }, "convertFormat")}>{t("lyrics.convertFormat")}</Button>
+          </Space.Compact>
+          <Space.Compact>
+            <Button size="small" loading={lyricsProcessingAction === "sort"} disabled={!currentLyrics.trim() || lyricsProcessing} onClick={() => void transformLyrics({ sortByTime: true }, "sort")}>{t("lyrics.sortLines")}</Button>
+            <Tooltip title={settings.removeTagLineKeywords.length ? undefined : t("lyrics.tagLinesHint")}>
+              <Button size="small" loading={lyricsProcessingAction === "removeTagLines"} disabled={!currentLyrics.trim() || lyricsProcessing || !settings.removeTagLineKeywords.length} onClick={() => void transformLyrics({ removeTagLineKeywords: settings.removeTagLineKeywords }, "removeTagLines")}>{t("lyrics.removeTagLines")}</Button>
+            </Tooltip>
+          </Space.Compact>
           <Space.Compact>
             <Button size="small" loading={lyricsProcessingAction === "removeEmpty"} disabled={!currentLyrics.trim() || lyricsProcessing} onClick={() => void transformLyrics({ removeEmptyLines: true }, "removeEmpty")}>{t("lyrics.removeEmpty")}</Button>
             <Button size="small" loading={lyricsProcessingAction === "plain"} disabled={!currentLyrics.trim() || lyricsProcessing} onClick={() => void openPlainLyrics()}>{t("lyrics.plainText")}</Button>
