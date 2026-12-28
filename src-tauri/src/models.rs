@@ -28,6 +28,8 @@ pub(crate) struct AudioTrack {
     pub(crate) sample_rate: Option<u32>,
     pub(crate) channels: Option<u8>,
     pub(crate) cover_data_url: Option<String>,
+    #[serde(default)]
+    pub(crate) images: Vec<TrackImage>,
     pub(crate) has_lyrics: bool,
     pub(crate) has_cover: bool,
     pub(crate) replay_gain_track_gain: String,
@@ -48,6 +50,7 @@ impl AudioTrack {
         self.comment.clear();
         self.lyrics.clear();
         self.cover_data_url = None;
+        self.images.clear();
         self
     }
 }
@@ -57,6 +60,36 @@ impl AudioTrack {
 pub(crate) struct CustomTag {
     pub(crate) key: String,
     pub(crate) values: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrackImage {
+    pub(crate) type_: String,
+    pub(crate) description: String,
+    pub(crate) mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PictureTarget {
+    pub(crate) action: PictureAction,
+    pub(crate) type_: String,
+    #[serde(default)]
+    pub(crate) description: Option<String>,
+    #[serde(default)]
+    pub(crate) data_url: Option<String>,
+    #[serde(default)]
+    pub(crate) mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PictureAction {
+    Set,
+    Remove,
 }
 
 #[derive(Debug, Serialize)]
@@ -240,6 +273,8 @@ pub(crate) struct TagUpdate {
     pub(crate) replay_gain_reference_loudness: String,
     pub(crate) cover_data_url: Option<String>,
     pub(crate) remove_cover: bool,
+    #[serde(default)]
+    pub(crate) pictures: Vec<PictureTarget>,
 }
 
 #[derive(Debug, Clone, Serialize)]

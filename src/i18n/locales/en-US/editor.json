@@ -30,7 +30,6 @@
     "sortLines": "Sort lines",
     "removeTagLines": "Remove tag lines",
     "tagLinesHint": "Configure tag line keywords in settings first",
-
     "plainText": "View plain text",
     "formats": {
       "plainLrc": "Plain LRC",
@@ -112,6 +111,20 @@
     "addCustomTag": "Add custom tag",
     "lyrics": "Lyrics",
     "cover": "Cover",
+    "coverAlbum": "Album cover",
+    "coverPosters": "Artist posters",
+    "posterArtist": "Artist",
+    "posterUnassigned": "Unassigned artist",
+    "posterAdd": "Add poster",
+    "posterSave": "Save poster",
+    "posterSelectArtist": "Enter artists first",
+    "posterReplaceTitle": "Replace poster",
+    "posterAffected": "Affected images:",
+    "posterSwap": "Swap ownership",
+    "posterReplace": "Replace",
+    "posterRemoveConfirm": "Remove poster for {{artist}}? Song: {{fileName}}",
+    "posterDraft": "New poster",
+    "posterUnsupported": "This format does not support poster editing",
     "changedFields": "Changed fields",
     "undoAll": "Undo all",
     "customTagAdded": "Added: {{key}}",
@@ -121,7 +134,6 @@
     "replayGainTrackPeak": "Track peak",
     "replayGainAlbumGain": "Album gain",
     "replayGainAlbumPeak": "Album peak",
-
     "file": "File",
     "loading": "Reading tags…"
   },

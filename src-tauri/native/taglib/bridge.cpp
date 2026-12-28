@@ -132,7 +132,11 @@ int lyrico_taglib_audio_properties(void *handle, AudioProperties *output) noexce
       output->duration_ms = p->lengthInMilliseconds(); output->bitrate = p->bitrate();
       output->sample_rate = p->sampleRate(); output->channels = p->channels();
     }
-    output->has_cover = !s.file->complexProperties("PICTURE").isEmpty();
+    output->has_cover = false;
+    const auto pictures = s.file->complexProperties("PICTURE");
+    for(const auto &picture : pictures) {
+      if(picture.value("pictureType").value<TagLib::String>() == "Front Cover") { output->has_cover = true; break; }
+    }
 
   });
 }
@@ -141,15 +145,85 @@ int lyrico_taglib_cover(void *handle, uint8_t **output, size_t *size) noexcept {
     auto &s = session(handle); const auto pictures = s.file->complexProperties("PICTURE");
     std::vector<uint8_t> bytes;
     if(!pictures.isEmpty()) {
-      const TagLib::VariantMap *selected = &pictures.front();
+      const TagLib::VariantMap *selected = nullptr;
+      const TagLib::StringList posterTypes{"Artist", "Lead Artist", "Band"};
       for(const auto &picture : pictures) {
         if(picture.value("pictureType").value<TagLib::String>() == "Front Cover") { selected = &picture; break; }
       }
-      append_string(bytes, selected->value("mimeType").value<TagLib::String>());
-      const auto data = selected->value("data").value<TagLib::ByteVector>();
+      if(!selected) {
+        for(const auto &picture : pictures) {
+          const auto type = picture.value("pictureType").value<TagLib::String>();
+          if(!posterTypes.contains(type)) { selected = &picture; break; }
+        }
+      }
+      if(selected) {
+        append_string(bytes, selected->value("mimeType").value<TagLib::String>());
+        const auto data = selected->value("data").value<TagLib::ByteVector>();
+        append_bytes(bytes, data.data(), data.size());
+      }
+    }
+    export_buffer(bytes, output, size);
+  });
+}
+int lyrico_taglib_picture_list(void *handle, uint8_t **output, size_t *size) noexcept {
+  return protect([&] {
+    auto &s = session(handle); const auto pictures = s.file->complexProperties("PICTURE");
+    std::vector<uint8_t> bytes;
+    append_u32(bytes, static_cast<uint32_t>(pictures.size()));
+    for(const auto &picture : pictures) {
+      append_string(bytes, picture.value("pictureType").value<TagLib::String>());
+      append_string(bytes, picture.value("description").value<TagLib::String>());
+      append_string(bytes, picture.value("mimeType").value<TagLib::String>());
+      const auto data = picture.value("data").value<TagLib::ByteVector>();
       append_bytes(bytes, data.data(), data.size());
     }
     export_buffer(bytes, output, size);
+  });
+}
+int lyrico_taglib_set_picture(void *handle, const uint8_t *data, size_t size, const char *mime, const char *type, const char *description) noexcept {
+  return protect([&] {
+    if(size > 25 * 1024 * 1024) throw std::runtime_error("Picture is larger than 25 MB");
+    auto &s = session(handle);
+    TagLib::List<TagLib::VariantMap> pictures;
+    bool appended = false;
+    for(const auto &picture : s.file->complexProperties("PICTURE")) {
+      const auto pictureType = picture.value("pictureType").value<TagLib::String>();
+      const auto pictureDescription = picture.value("description").value<TagLib::String>();
+      if(pictureType == TagLib::String(type, TagLib::String::UTF8) && pictureDescription == TagLib::String(description, TagLib::String::UTF8)) {
+        TagLib::VariantMap updated = picture;
+        updated["data"] = TagLib::ByteVector(reinterpret_cast<const char *>(data), static_cast<unsigned int>(size));
+        updated["mimeType"] = TagLib::String(mime, TagLib::String::UTF8);
+        pictures.append(updated);
+        appended = true;
+        continue;
+      }
+      pictures.append(picture);
+    }
+    if(!appended) {
+      TagLib::VariantMap picture;
+      picture.insert("data", TagLib::ByteVector(reinterpret_cast<const char *>(data), static_cast<unsigned int>(size)));
+      picture.insert("mimeType", TagLib::String(mime, TagLib::String::UTF8));
+      picture.insert("pictureType", TagLib::String(type, TagLib::String::UTF8));
+      picture.insert("description", TagLib::String(description, TagLib::String::UTF8));
+      pictures.append(picture);
+    }
+    if(!s.file->setComplexProperties("PICTURE", pictures)) throw std::runtime_error("This format does not support picture editing");
+  });
+}
+int lyrico_taglib_remove_picture(void *handle, const char *type, const char *description) noexcept {
+  return protect([&] {
+    auto &s = session(handle);
+    TagLib::List<TagLib::VariantMap> pictures;
+    const auto targetType = TagLib::String(type, TagLib::String::UTF8);
+    const bool hasDescription = description != nullptr && description[0] != '\0';
+    const auto targetDescription = TagLib::String(description ? description : "", TagLib::String::UTF8);
+    for(const auto &picture : s.file->complexProperties("PICTURE")) {
+      const auto pictureType = picture.value("pictureType").value<TagLib::String>();
+      const auto pictureDescription = picture.value("description").value<TagLib::String>();
+      if(pictureType == targetType && (!hasDescription || pictureDescription == targetDescription)) continue;
+      pictures.append(picture);
+    }
+    if(!s.file->setComplexProperties("PICTURE", pictures)) throw std::runtime_error("This format does not support picture editing");
   });
 }
 int lyrico_taglib_set_cover(void *handle, const uint8_t *data, size_t size, const char *mime) noexcept {

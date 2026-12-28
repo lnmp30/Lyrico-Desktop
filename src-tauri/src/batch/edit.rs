@@ -317,6 +317,7 @@ fn build_update(
             replay_gain_reference_loudness,
             cover_data_url,
             remove_cover,
+            pictures: Vec::new(),
         },
         changed,
     ))
