@@ -1,5 +1,6 @@
 //! Audio metadata service. TagLib is the only tag engine; all callers use this facade.
-use crate::models::{AudioTrack, CustomTag, TagUpdate};
+use crate::models::{AudioTrack, CustomTag, PictureAction, TagUpdate, TrackImage};
+use crate::taglib_bridge::Picture;
 use crate::taglib_bridge::{Cover, File, Properties};
 use base64::{engine::general_purpose, Engine as _};
 use image::codecs::jpeg::JpegEncoder;
@@ -38,6 +39,19 @@ fn track_from_file(
         ArtworkMode::None => None,
         ArtworkMode::Full => file.cover()?,
     };
+    let images = match artwork_mode {
+        ArtworkMode::None => Vec::new(),
+        ArtworkMode::Full => file
+            .pictures()?
+            .into_iter()
+            .map(|picture| TrackImage {
+                type_: picture.picture_type,
+                description: picture.description,
+                mime_type: Some(picture.mime.clone()),
+                data_url: Some(cover_data_url(&Cover { mime: picture.mime, data: picture.data })),
+            })
+            .collect(),
+    };
     Ok(AudioTrack {
         id: path.to_string_lossy().into_owned(),
         path: path.to_string_lossy().into_owned(),
@@ -75,6 +89,7 @@ fn track_from_file(
             .filter(|channels| *channels > 0),
         has_cover: properties.has_cover != 0,
         cover_data_url: cover.as_ref().map(cover_data_url),
+        images,
         replay_gain_track_gain: text(&tags, "REPLAYGAIN_TRACK_GAIN"),
         replay_gain_track_peak: text(&tags, "REPLAYGAIN_TRACK_PEAK"),
         replay_gain_album_gain: text(&tags, "REPLAYGAIN_ALBUM_GAIN"),
@@ -296,6 +311,25 @@ fn save_update(
                     file.set_cover(Some(cover))?;
                 }
             }
+            for target in &update.pictures {
+                match target.action {
+                    PictureAction::Set => {
+                        let data_url = target
+                            .data_url
+                            .as_deref()
+                            .ok_or_else(|| "Picture data is missing".to_string())?;
+                        file.set_picture(&picture_target(
+                            target.type_.clone(),
+                            target.description.clone().unwrap_or_default(),
+                            data_url,
+                            target.mime_type.clone(),
+                        )?)?;
+                    }
+                    PictureAction::Remove => {
+                        file.remove_picture(&target.type_, target.description.as_deref())?;
+                    }
+                }
+            }
             if let Some(custom) = &custom {
                 for key in existing
                     .keys()
@@ -502,6 +536,15 @@ fn picture_from_data_url(url: &str) -> Result<Cover, String> {
             .decode(encoded)
             .map_err(|error| error.to_string())?,
     )
+}
+fn picture_target(picture_type: String, description: String, data_url: &str, mime: Option<String>) -> Result<Picture, String> {
+    let cover = picture_from_data_url(data_url)?;
+    Ok(Picture {
+        picture_type,
+        description,
+        mime: mime.unwrap_or(cover.mime),
+        data: cover.data,
+    })
 }
 pub(crate) fn is_audio_path(path: &Path) -> bool {
     path.extension()

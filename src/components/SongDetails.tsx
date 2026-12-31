@@ -1,12 +1,12 @@
 import { enabledPluginSources } from "../data/pluginSources";
 import { DeleteOutlined, PlusOutlined, UndoOutlined, ReloadOutlined, SaveOutlined, SearchOutlined, ShareAltOutlined } from "@ant-design/icons";
-import { Alert, Avatar, Button, Checkbox, Descriptions, Drawer, Empty, Flex, Form, Input, InputNumber, List, Modal, Rate, Segmented, Select, Space, Spin, Tabs, Typography } from "antd";
+import { Alert, Avatar, Button, Checkbox, Descriptions, Drawer, Empty, Flex, Form, Input, InputNumber, List, Modal, Popconfirm, Rate, Segmented, Select, Space, Spin, Tabs, Tag, Tooltip, Typography } from "antd";
 import type { FormInstance } from "antd";
 import type { TFunction } from "i18next";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { AudioTrack, CustomTag, DesktopSettings, PluginSongResult, ReplayGainProgress, SourcePlugin, TagForm } from "../app/types";
-import { fetchRemoteImage, invokeSourcePlugin } from "../backend/audioApi";
+import type { AudioTrack, ArtistSplitConfig, CustomTag, DesktopSettings, PictureTarget, PluginSongResult, ReplayGainProgress, SourcePlugin, TagForm, TrackImage } from "../app/types";
+import { fetchRemoteImage, invokeSourcePlugin, pickPaths, readImageFile } from "../backend/audioApi";
 import { buildLyricsCandidates, extractPlainLyricsText, LYRIC_FORMATS, lyricsCandidateLabel, preferredPluginLyricFormat, processLyricsText, renderPluginLyrics, type LyricFormat, type PluginLyricsCandidate } from "../backend/lyricsApi";
 import { formatDuration } from "../utils/format";
 import { useImageDimensions } from "../hooks/useImageDimensions";
@@ -17,7 +17,13 @@ import { RemoteArtwork } from "./RemoteArtwork";
 import { useRemoteImage } from "../hooks/useRemoteImage";
 import { useReplayGainProgress } from "../hooks/useReplayGainProgress";
 import { defaultOnlineSearchKeyword } from "../domain/search";
+import { splitArtists } from "../domain/library";
+import { normalizedArtistKey } from "../domain/artistKey";
 import { customTagKeyOf, normalizeCustomTagKey, withAddedCustomTag, normalizeEditFieldOrder, EDIT_FIELD_LABEL_KEYS, toEditFieldBlocks } from "../domain/editFieldSettings";
+import {
+  changedCustomTags, changedTagFields, resetTagForm, TAG_FIELD_LABEL_KEYS, undoCustomTag, undoTagField,
+  type CustomTagChange, type EditableTagField,
+} from "../domain/tagForm";
 import "./SongResultReview.css";
 
 const { Text } = Typography;
@@ -28,6 +34,7 @@ export function SongDetails({
   track,
   plugins,
   settings,
+  artistSplitConfig,
   originalCustomTags,
   onChangeSettings,
   form,
@@ -52,6 +59,7 @@ export function SongDetails({
   track?: AudioTrack;
   plugins: SourcePlugin[];
   settings: DesktopSettings;
+  artistSplitConfig: ArtistSplitConfig;
   originalCustomTags: CustomTag[];
   onChangeSettings: (settings: DesktopSettings) => void;
   form: FormInstance<TagForm>;
@@ -131,7 +139,7 @@ export function SongDetails({
             destroyOnHidden={false}
             onChange={setActiveTab}
             items={[
-              { key: "local", label: t("details.localTags"), children: <LocalTagEditor form={form} settings={settings} originalCustomTags={originalCustomTags} onChangeSettings={onChangeSettings} replayGainProgress={replayGainProgress} onCalculateReplayGain={onCalculateReplayGain} onCancelReplayGain={onCancelReplayGain} onImportLyrics={onImportLyrics} onExportLyrics={onExportLyrics} /> },
+              { key: "local", label: t("details.localTags"), children: <LocalTagEditor form={form} track={track} artistSplitConfig={artistSplitConfig} settings={settings} originalCustomTags={originalCustomTags} onChangeSettings={onChangeSettings} replayGainProgress={replayGainProgress} onCalculateReplayGain={onCalculateReplayGain} onCancelReplayGain={onCancelReplayGain} onImportLyrics={onImportLyrics} onExportLyrics={onExportLyrics} onChooseCover={onChooseCover} onUseSameAlbumCover={onUseSameAlbumCover} onRemoveCover={onRemoveCover} onExportCover={onExportCover} /> },
               { key: "online", label: t("details.onlineMatch"), children: <OnlineMatch key={track.path} track={track} plugins={plugins} settings={settings} form={form} onApplied={() => setActiveTab("local")} /> },
               { key: "file", label: t("details.fileInfo"), children: <FileInformation track={track} /> },
             ]}
@@ -929,7 +937,7 @@ function tagFieldLabel(key: keyof TagForm, t: TFunction) {
   return t(labels[key] ?? String(key));
 }
 
-function LocalTagEditor({ form, settings, originalCustomTags, onChangeSettings, replayGainProgress, onCalculateReplayGain, onCancelReplayGain, onImportLyrics, onExportLyrics }: { form: FormInstance<TagForm>; settings: DesktopSettings; originalCustomTags: CustomTag[]; onChangeSettings: (settings: DesktopSettings) => void; replayGainProgress?: ReplayGainProgress; onCalculateReplayGain: () => void; onCancelReplayGain: () => void; onImportLyrics: () => void; onExportLyrics: () => void }) {
+function LocalTagEditor({ form, track, artistSplitConfig, settings, originalCustomTags, onChangeSettings, replayGainProgress, onCalculateReplayGain, onCancelReplayGain, onImportLyrics, onExportLyrics, onChooseCover, onUseSameAlbumCover, onRemoveCover, onExportCover }: { form: FormInstance<TagForm>; track: AudioTrack; artistSplitConfig: ArtistSplitConfig; settings: DesktopSettings; originalCustomTags: CustomTag[]; onChangeSettings: (settings: DesktopSettings) => void; replayGainProgress?: ReplayGainProgress; onCalculateReplayGain: () => void; onCancelReplayGain: () => void; onImportLyrics: () => void; onExportLyrics: () => void; onChooseCover: () => void; onUseSameAlbumCover: () => void; onRemoveCover: () => void; onExportCover: () => void }) {
   const { t } = useTranslation();
   const [addingCustom, setAddingCustom] = useState(false);
   const [customKeyInput, setCustomKeyInput] = useState("");
@@ -950,21 +958,28 @@ function LocalTagEditor({ form, settings, originalCustomTags, onChangeSettings, 
   const showField = (key: string) => settings.editFieldVisibility?.[key] !== false;
   const [plainLyricsOpen, setPlainLyricsOpen] = useState(false);
   const [plainLyrics, setPlainLyrics] = useState("");
-  const [lyricsProcessingAction, setLyricsProcessingAction] = useState<number | "removeEmpty" | "plain">();
+  const [lyricsProcessingAction, setLyricsProcessingAction] = useState<number | "removeEmpty" | "plain" | "sort" | "removeTagLines" | "convertFormat">();
   const [lyricsError, setLyricsError] = useState<string>();
   const lyricsProcessRequest = useRef(0);
   const currentLyrics = Form.useWatch("lyrics", form) ?? "";
   const lyricsProcessing = lyricsProcessingAction != null;
+  const [lyricsTargetFormat, setLyricsTargetFormat] = useState<LyricFormat>("plainLrc");
+  const [lyricsBeforeOffset, setLyricsBeforeOffset] = useState<string | undefined>();
 
   useEffect(() => {
     lyricsProcessRequest.current += 1;
     setLyricsProcessingAction(undefined);
   }, [currentLyrics]);
 
-  async function transformLyrics(options: { offsetMs?: number; removeEmptyLines?: boolean }, action: number | "removeEmpty") {
+  useEffect(() => {
+    setLyricsBeforeOffset(undefined);
+  }, [track.path, track.lyrics]);
+
+  async function transformLyrics(options: { offsetMs?: number; removeEmptyLines?: boolean; targetFormat?: LyricFormat; sortByTime?: boolean; removeTagLineKeywords?: string[] }, action: number | "removeEmpty" | "sort" | "removeTagLines" | "convertFormat") {
     const request = ++lyricsProcessRequest.current;
     setLyricsProcessingAction(action);
     setLyricsError(undefined);
+    if (options.offsetMs !== undefined && lyricsBeforeOffset === undefined) setLyricsBeforeOffset(currentLyrics);
     try {
       const result = await processLyricsText(currentLyrics, options);
       if (request === lyricsProcessRequest.current) form.setFieldValue("lyrics", result.text);
@@ -973,6 +988,13 @@ function LocalTagEditor({ form, settings, originalCustomTags, onChangeSettings, 
     } finally {
       if (request === lyricsProcessRequest.current) setLyricsProcessingAction(undefined);
     }
+  }
+
+  function resetOffset() {
+    if (lyricsBeforeOffset === undefined) return;
+    setLyricsError(undefined);
+    form.setFieldValue("lyrics", lyricsBeforeOffset);
+    setLyricsBeforeOffset(undefined);
   }
 
   async function openPlainLyrics() {
@@ -1009,7 +1031,18 @@ function LocalTagEditor({ form, settings, originalCustomTags, onChangeSettings, 
               ))}
             </Space.Compact>
             <Text type="secondary">ms</Text>
+            <Button size="small" disabled={lyricsBeforeOffset === undefined || lyricsProcessing} onClick={resetOffset}>{t("lyrics.resetOffset")}</Button>
           </Space>
+          <Space.Compact>
+            <Select size="small" value={lyricsTargetFormat} onChange={(format) => setLyricsTargetFormat(format)} aria-label={t("lyrics.targetFormat")} options={LYRIC_FORMATS.map((format) => ({ label: t(`lyrics.formats.${format}`), value: format }))} />
+            <Button size="small" loading={lyricsProcessingAction === "convertFormat"} disabled={!currentLyrics.trim() || lyricsProcessing} onClick={() => void transformLyrics({ targetFormat: lyricsTargetFormat }, "convertFormat")}>{t("lyrics.convertFormat")}</Button>
+          </Space.Compact>
+          <Space.Compact>
+            <Button size="small" loading={lyricsProcessingAction === "sort"} disabled={!currentLyrics.trim() || lyricsProcessing} onClick={() => void transformLyrics({ sortByTime: true }, "sort")}>{t("lyrics.sortLines")}</Button>
+            <Tooltip title={settings.removeTagLineKeywords.length ? undefined : t("lyrics.tagLinesHint")}>
+              <Button size="small" loading={lyricsProcessingAction === "removeTagLines"} disabled={!currentLyrics.trim() || lyricsProcessing || !settings.removeTagLineKeywords.length} onClick={() => void transformLyrics({ removeTagLineKeywords: settings.removeTagLineKeywords }, "removeTagLines")}>{t("lyrics.removeTagLines")}</Button>
+            </Tooltip>
+          </Space.Compact>
           <Space.Compact>
             <Button size="small" loading={lyricsProcessingAction === "removeEmpty"} disabled={!currentLyrics.trim() || lyricsProcessing} onClick={() => void transformLyrics({ removeEmptyLines: true }, "removeEmpty")}>{t("lyrics.removeEmpty")}</Button>
             <Button size="small" loading={lyricsProcessingAction === "plain"} disabled={!currentLyrics.trim() || lyricsProcessing} onClick={() => void openPlainLyrics()}>{t("lyrics.plainText")}</Button>
@@ -1023,8 +1056,120 @@ function LocalTagEditor({ form, settings, originalCustomTags, onChangeSettings, 
     </section>;
   const blocks = toEditFieldBlocks(normalizeEditFieldOrder(settings.editFieldOrder, settings.editCustomTags));
   const labels = Object.fromEntries(EDIT_FIELD_LABEL_KEYS);
+  const formValues = Form.useWatch((values: Partial<TagForm>) => values, form);
+  const changedFields = useMemo(() => changedTagFields(formValues, track), [formValues, track]);
+  const customTagChanges = useMemo(
+    () => changedCustomTags((formValues.customTags ?? []) as CustomTag[], originalCustomTags),
+    [formValues, originalCustomTags],
+  );
+  const hasChanges = changedFields.length > 0 || customTagChanges.length > 0;
+  function undoAll() {
+    resetTagForm(form, track);
+    form.setFieldValue("customTags", originalCustomTags);
+  }
+  const POSTER_TYPES = ["Artist", "Lead Artist", "Band"];
+  const posterArtists = splitArtists(track.artist, artistSplitConfig);
+  const posterSupported = !/\.(mp4|m4a)$/i.test(track.path);
+  const [coverTab, setCoverTab] = useState<"album" | "poster">("album");
+  const [posterArtist, setPosterArtist] = useState("");
+  const [posterDraft, setPosterDraft] = useState<string>();
+  const [posterConfirm, setPosterConfirm] = useState<TrackImage[]>();
+  const [posterError, setPosterError] = useState<string>();
+  const coverDataUrl = Form.useWatch("coverDataUrl", form) ?? undefined;
+  const posterOps = (Form.useWatch("posterOps", form) ?? []) as PictureTarget[];
+  const images = track.images ?? [];
+  const selectedPosterImages = useMemo(() => {
+    const key = normalizedArtistKey(posterArtist);
+    return images.filter((image) => {
+      if (!POSTER_TYPES.includes(image.type)) return false;
+      const imageKey = normalizedArtistKey(image.description);
+      if (posterArtist === "") {
+        const belongsToArtist = posterArtists.some((artist) => normalizedArtistKey(artist) === imageKey)
+          || (image.description.trim() === "" && posterArtists.length === 1);
+        return !belongsToArtist;
+      }
+      return imageKey === key;
+    });
+  }, [images, posterArtist, posterArtists]);
+  function pushPosterOp(op: PictureTarget) {
+    form.setFieldValue("posterOps", [...posterOps, op]);
+  }
+  async function pickPosterImage() {
+    if (!posterSupported) return;
+    const [selected] = await pickPaths({ multiple: false, title: t("cover.choose"), filters: [{ name: t("cover.images"), extensions: ["jpg", "jpeg", "png", "webp", "gif"] }] });
+    if (!selected) return;
+    try {
+      setPosterDraft(await readImageFile(selected));
+    } catch (error) {
+      setPosterError(String(error));
+    }
+  }
+  function commitPoster() {
+    if (!posterDraft || !posterArtist) return;
+    if (selectedPosterImages.length) {
+      setPosterConfirm(selectedPosterImages);
+      return;
+    }
+    pushPosterOp({ action: "set", type: "Artist", description: posterArtist, dataUrl: posterDraft });
+    setPosterDraft(undefined);
+  }
+  function applyPosterReplace() {
+    if (!posterDraft || !posterArtist) return;
+    const removals = (posterConfirm ?? []).map((image) => ({ action: "remove" as const, type: image.type, description: image.description }));
+    form.setFieldValue("posterOps", [
+      ...posterOps,
+      ...removals,
+      { action: "set" as const, type: "Artist", description: posterArtist, dataUrl: posterDraft },
+    ]);
+    setPosterDraft(undefined);
+    setPosterConfirm(undefined);
+  }
+  const coverEditor = showField("cover") ? <section className="tag-field is-wide">
+    <Flex gap={8} align="start">
+      <TrackArtwork track={{ ...track, coverDataUrl }} size={96} />
+      <Flex vertical gap={4} style={{ flex: 1, minWidth: 0 }}>
+        <Segmented size="small" block value={coverTab} onChange={(value) => setCoverTab(value as "album" | "poster")} options={[{ label: t("details.coverAlbum"), value: "album" }, { label: t("details.coverPosters"), value: "poster" }]} />
+        {coverTab === "album" ? <>
+          <Space.Compact style={{ width: "100%" }}>
+            <Button size="small" onClick={onChooseCover}>{t("cover.replace")}</Button>
+            <Button size="small" onClick={onUseSameAlbumCover}>{t("cover.sameAlbum")}</Button>
+          </Space.Compact>
+          <Space.Compact style={{ width: "100%" }}>
+            <Button size="small" onClick={onExportCover}>{t("cover.export")}</Button>
+            <Button size="small" danger onClick={onRemoveCover}>{t("cover.remove")}</Button>
+          </Space.Compact>
+          <Text type="secondary">{t("cover.revert")}</Text>
+        </> : <>
+          <Select size="small" style={{ width: "100%" }} value={posterArtist} onChange={(value) => setPosterArtist(value as string)} aria-label={t("details.posterArtist")}
+            options={[{ label: t("details.posterUnassigned"), value: "" }, ...posterArtists.map((artist) => ({ label: artist, value: artist }))]} />
+          {posterArtists.length === 0 ? <Text type="secondary">{t("details.posterSelectArtist")}</Text> : null}
+          <Flex gap={4} wrap>
+            {selectedPosterImages.map((image) => (
+              <Flex key={`${image.type}-${image.description}`} vertical align="center" gap={2}>
+                <img src={image.dataUrl} alt={image.description} className="poster-thumbnail" />
+                <Popconfirm title={t("details.posterRemoveConfirm", { fileName: track.fileName, artist: posterArtist || t("details.posterUnassigned") })} onConfirm={() => pushPosterOp({ action: "remove", type: image.type, description: image.description })}>
+                  <Button size="small" danger disabled={!posterSupported}>{t("cover.remove")}</Button>
+                </Popconfirm>
+              </Flex>
+            ))}
+            {posterDraft ? <Flex key="poster-draft" vertical align="center" gap={2}>
+              <img src={posterDraft} alt={t("details.posterDraft")} className="poster-thumbnail" />
+            </Flex> : null}
+          </Flex>
+          <Space.Compact style={{ width: "100%" }}>
+            <Button size="small" disabled={!posterSupported || posterArtists.length === 0} onClick={() => void pickPosterImage()}>{t("details.posterAdd")}</Button>
+            <Button size="small" type="primary" disabled={!posterDraft || !posterArtist} onClick={commitPoster}>{t("details.posterSave")}</Button>
+          </Space.Compact>
+          {posterError ? <Alert type="error" showIcon closable message={posterError} onClose={() => setPosterError(undefined)} /> : null}
+          {!posterSupported ? <Text type="secondary">{t("details.posterUnsupported")}</Text> : null}
+        </>}
+      </Flex>
+    </Flex>
+  </section> : null;
+
   function renderField(key: string) {
     if (key === "lyrics") return lyricsEditor;
+    if (key === "cover") return coverEditor;
     const customKey = customTagKeyOf(key);
     if (customKey) return <Flex gap={4} align="start">
       <Form.Item style={{ flex: 1, minWidth: 0 }} name="customTags" label={customKey}
@@ -1050,12 +1195,30 @@ function LocalTagEditor({ form, settings, originalCustomTags, onChangeSettings, 
   return (
     <>
     <Form form={form} layout="vertical" requiredMark={false} className="tag-form">
+      {hasChanges && (
+        <section className="field-group changed-fields" aria-label={t("details.changedFields")}>
+          <header className="field-group-header">
+            <Text strong>{t("details.changedFields")}</Text>
+            <Button size="small" type="link" onClick={undoAll}>{t("details.undoAll")}</Button>
+          </header>
+          <div className="changed-fields-list">
+            {changedFields.map((field: EditableTagField) => (
+              <Tag key={field} className="changed-field" onClick={() => undoTagField(form, field, track)}>{t(TAG_FIELD_LABEL_KEYS[field])}</Tag>
+            ))}
+            {customTagChanges.map((change: CustomTagChange) => (
+              <Tag key={`${change.kind}-${change.key}`} className="changed-field" onClick={() => undoCustomTag(form, change)}>
+                {t(`details.customTag${change.kind.charAt(0).toUpperCase()}${change.kind.slice(1)}`, { key: change.key })}
+              </Tag>
+            ))}
+          </div>
+        </section>
+      )}
       <div className="tag-field-grid">
         {blocks.map(block => {
           if (!block.composite) {
             const key = block.key;
             if (!showField(key)) return null;
-            return <div key={key} className={`tag-field${["lyrics", "customTags"].includes(key) ? " is-wide" : ""}`}>{renderField(key)}</div>;
+            return <div key={key} className={`tag-field${["lyrics", "customTags", "cover"].includes(key) ? " is-wide" : ""}`}>{renderField(key)}</div>;
           }
           // ReplayGain is one measurement: render the members together, actions in the group header.
           const members = block.fields.filter(showField);
@@ -1090,6 +1253,18 @@ function LocalTagEditor({ form, settings, originalCustomTags, onChangeSettings, 
     </Modal>
     <Modal centered title={t("lyrics.plainText")} open={plainLyricsOpen} footer={null} onCancel={() => setPlainLyricsOpen(false)}>
       <Input.TextArea value={plainLyrics} readOnly autoSize={{ minRows: 10, maxRows: 20 }} />
+    </Modal>
+    <Modal centered title={t("details.posterReplaceTitle")} open={(posterConfirm ?? []).length !== 0} onCancel={() => setPosterConfirm(undefined)}
+      footer={[
+        <Button key="cancel" onClick={() => setPosterConfirm(undefined)}>{t("common.cancel")}</Button>,
+        <Button key="swap" type="primary" onClick={applyPosterReplace}>{t("details.posterSwap")}</Button>,
+        <Button key="replace" onClick={applyPosterReplace}>{t("details.posterReplace")}</Button>,
+      ]}>
+      <Text type="secondary">{t("details.posterAffected")}</Text>
+      <Flex gap={4} wrap style={{ marginTop: 8 }}>
+        {(posterConfirm ?? []).map((image) => <img key={`${image.type}-${image.description}`} src={image.dataUrl} alt={image.description} className="poster-thumbnail" />)}
+        {posterDraft ? <img key="poster-draft" src={posterDraft} alt={t("details.posterDraft")} className="poster-thumbnail" /> : null}
+      </Flex>
     </Modal>
     </>
   );

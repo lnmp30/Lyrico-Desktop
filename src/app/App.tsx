@@ -535,6 +535,7 @@ function LyricoDesktop() {
       coverDataUrl: undefined,
       removeCover: false,
       customTags: detailCustomTags,
+      posterOps: [],
     });
   }, [detailCustomTags, form, selectedTrack]);
 
@@ -1217,6 +1218,7 @@ function LyricoDesktop() {
         track={selectedTrack}
         plugins={plugins}
         settings={desktopSettings}
+        artistSplitConfig={artistSplitConfig}
         originalCustomTags={detailCustomTags}
         onChangeSettings={changeDesktopSettings}
         form={form}

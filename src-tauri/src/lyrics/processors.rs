@@ -6,6 +6,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 pub(crate) fn process(mut document: LyricsDocument, options: &LyricsOptions) -> LyricsDocument {
+    if options.sort_by_time {
+        for track in &mut document.tracks {
+            track.lines.sort_by_key(|line| line.start_ms);
+        }
+    }
     if options.conversion_mode != ConversionMode::None || options.normalize_whitespace {
         transform_text(&mut document, options);
     }

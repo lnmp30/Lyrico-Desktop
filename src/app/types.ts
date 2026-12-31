@@ -32,6 +32,7 @@ export type AudioTrack = {
   sampleRate?: number;
   channels?: number;
   coverDataUrl?: string;
+  images?: TrackImage[];
   hasLyrics: boolean;
   hasCover: boolean;
   replayGainTrackGain: string;
@@ -65,13 +66,30 @@ export type TagForm = {
   replayGainAlbumPeak: string;
   replayGainReferenceLoudness: string;
   coverDataUrl?: string;
+  images?: TrackImage[];
   removeCover: boolean;
   customTags: CustomTag[];
+  posterOps?: PictureTarget[];
 };
 
 export type CustomTag = {
   key: string;
   values: string[];
+};
+
+export type TrackImage = {
+  type: string;
+  description: string;
+  mimeType?: string;
+  dataUrl?: string;
+};
+
+export type PictureTarget = {
+  action: "set" | "remove";
+  type: string;
+  description?: string;
+  dataUrl?: string;
+  mimeType?: string;
 };
 
 export type LibraryFolder = {

@@ -1699,6 +1699,7 @@ fn map_audio_track(row: &Row<'_>) -> rusqlite::Result<AudioTrack> {
         sample_rate: row.get(13)?,
         channels: row.get(14)?,
         cover_data_url: None,
+        images: Vec::new(),
         has_lyrics: row.get(15)?,
         has_cover: row.get(16)?,
         replay_gain_track_gain: row.get(17)?,

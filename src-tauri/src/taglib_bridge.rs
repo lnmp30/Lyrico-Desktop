@@ -21,6 +21,13 @@ pub(crate) struct Cover {
     pub mime: String,
     pub data: Vec<u8>,
 }
+#[derive(Clone)]
+pub(crate) struct Picture {
+    pub picture_type: String,
+    pub description: String,
+    pub mime: String,
+    pub data: Vec<u8>,
+}
 unsafe extern "C" {
     fn lyrico_taglib_open(path: *const c_char, audio_properties: i32, read_only: i32) -> *mut c_void;
     fn lyrico_taglib_close(handle: *mut c_void);
@@ -30,6 +37,18 @@ unsafe extern "C" {
         -> i32;
     fn lyrico_taglib_audio_properties(handle: *mut c_void, output: *mut AudioProperties) -> i32;
     fn lyrico_taglib_cover(handle: *mut c_void, output: *mut *mut u8, size: *mut usize) -> i32;
+    fn lyrico_taglib_picture_list(handle: *mut c_void, output: *mut *mut u8, size: *mut usize)
+        -> i32;
+    fn lyrico_taglib_set_picture(
+        handle: *mut c_void,
+        data: *const u8,
+        size: usize,
+        mime: *const c_char,
+        type_: *const c_char,
+        description: *const c_char,
+    ) -> i32;
+    fn lyrico_taglib_remove_picture(handle: *mut c_void, type_: *const c_char, description: *const c_char)
+        -> i32;
     fn lyrico_taglib_set_property(
         handle: *mut c_void,
         key: *const c_char,
@@ -155,6 +174,49 @@ impl File {
         let data = reader.blob()?.to_vec();
         reader.finish()?;
         Ok(Some(Cover { mime, data }))
+    }
+    pub(crate) fn pictures(&self) -> Result<Vec<Picture>, String> {
+        let buffer = self.buffer(lyrico_taglib_picture_list)?;
+        let mut reader = Reader(buffer.bytes()?);
+        let count = reader.count()?;
+        let mut pictures = Vec::with_capacity(count);
+        for _ in 0..count {
+            let picture_type = reader.string()?;
+            let description = reader.string()?;
+            let mime = reader.string()?;
+            let data = reader.blob()?.to_vec();
+            pictures.push(Picture { picture_type, description, mime, data });
+        }
+        reader.finish()?;
+        Ok(pictures)
+    }
+    pub(crate) fn set_picture(&mut self, picture: &Picture) -> Result<(), String> {
+        let mime = CString::new(picture.mime.clone()).map_err(|_| "Picture mime is invalid".to_string())?;
+        let picture_type = CString::new(picture.picture_type.clone()).map_err(|_| "Picture type is invalid".to_string())?;
+        let description = CString::new(picture.description.clone()).map_err(|_| "Picture description is invalid".to_string())?;
+        checked(unsafe {
+            lyrico_taglib_set_picture(
+                self.handle.as_ptr(),
+                picture.data.as_ptr(),
+                picture.data.len(),
+                mime.as_ptr(),
+                picture_type.as_ptr(),
+                description.as_ptr(),
+            )
+        })
+    }
+    pub(crate) fn remove_picture(&mut self, picture_type: &str, description: Option<&str>) -> Result<(), String> {
+        let picture_type = CString::new(picture_type).map_err(|_| "Picture type is invalid".to_string())?;
+        let description = description
+            .map(|value| CString::new(value).map_err(|_| "Picture description is invalid".to_string()))
+            .transpose()?;
+        checked(unsafe {
+            lyrico_taglib_remove_picture(
+                self.handle.as_ptr(),
+                picture_type.as_ptr(),
+                description.as_ref().map_or(std::ptr::null(), |value| value.as_ptr()),
+            )
+        })
     }
     pub(crate) fn set_property(&mut self, key: &str, values: &[String]) -> Result<(), String> {
         let key = cstring(key)?;

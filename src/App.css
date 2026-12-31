@@ -1121,6 +1121,30 @@ textarea {
   gap: 0 16px;
 }
 
+/* Changed fields block: one undo entry per changed field or custom tag entry. */
+.changed-fields-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.changed-field {
+  cursor: pointer;
+}
+
+.changed-field:hover {
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+
+/* Artist poster thumbnails in the cover area. */
+.poster-thumbnail {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: var(--surface-radius);
+}
+
 /* Settings › edit fields: a composite block is one row; its members are managed in a dialog. */
 .edit-field-group-open {
   display: inline-flex;
